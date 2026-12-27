@@ -1,0 +1,226 @@
+diff -urN op_a/libopera/opera_3do.c op_b/libopera/opera_3do.c
+--- op_a/libopera/opera_3do.c	2026-12-27 19:39:41.188204699 +0000
++++ op_b/libopera/opera_3do.c	2026-12-27 19:39:41.224542743 +0000
+@@ -44,6 +44,7 @@
+ #include "opera_xbus.h"
+ #include "opera_xbus_cdrom_plugin.h"
+ #include "inline.h"
++#include "pf_prof.h"
+ 
+ #include <stdint.h>
+ #include <stdlib.h>
+@@ -132,13 +133,22 @@
+ {
+   opera_clock_push_cycles(cycles_);
+   if(opera_clock_dsp_queued())
+-    io_interface(EXT_DSP_TRIGGER,NULL);
++    {
++      PF_T0(t);
++      io_interface(EXT_DSP_TRIGGER,NULL);
++      PF_ADD(PF_DSP,t);
++    }
+ 
+   if(opera_clock_timer_queued())
+-    opera_clio_timer_execute();
++    {
++      PF_T0(t);
++      opera_clio_timer_execute();
++      PF_ADD(PF_TIMER,t);
++    }
+ 
+   if(opera_clock_vdl_queued())
+     {
++      PF_T0(t);
+       opera_clio_vcnt_update(*line_,field_);
+       opera_vdlp_process_line(*line_);
+ 
+@@ -149,6 +159,7 @@
+         opera_clio_fiq_generate(1<<1,0);
+ 
+       (*line_)++;
++      PF_ADD(PF_VDL,t);
+     }
+ }
+ 
+@@ -170,11 +181,14 @@
+     {
+       if(opera_madam_fsm_get() == FSM_INPROCESS)
+         {
++          PF_T0(t);
+           opera_madam_cel_handle();
+           opera_madam_fsm_set(FSM_IDLE);
++          PF_ADD(PF_CEL,t);
+         }
+ 
+       cnt += opera_arm_execute();
++      pf_armcalls++;
+       if(cnt >= 32)
+         {
+           opera_3do_internal_frame(cnt,&line,field);
+diff -urN op_a/libopera/pf_prof.h op_b/libopera/pf_prof.h
+--- op_a/libopera/pf_prof.h	1970-01-01 00:00:00.000000000 +0000
++++ op_b/libopera/pf_prof.h	2026-12-27 19:39:41.191329320 +0000
+@@ -0,0 +1,41 @@
++#ifndef PF_PROF_H_INCLUDED
++#define PF_PROF_H_INCLUDED
++
++/* GB300 profiling (3do build 1): per-subsystem timing with the MIPS CP0 Count
++ * register, calibrated against os_get_tick_count() (ms) in pf_report().
++ * Output goes to /mnt/sda1/log.txt through xlog(). */
++
++#include <stdint.h>
++
++#ifdef SF2000
++extern uint32_t os_get_tick_count(void);
++extern void xlog(const char *fmt, ...);
++static inline uint32_t pf_now(void)
++{
++   uint32_t c;
++   __asm__ __volatile__("mfc0 %0, $9" : "=r"(c));
++   return c;
++}
++#define PF_LOG xlog
++#else
++static inline uint32_t pf_now(void) { return 0; }
++static inline uint32_t os_get_tick_count(void) { return 0; }
++#define PF_LOG(...) ((void)0)
++#endif
++
++#ifndef PF_TAG
++#define PF_TAG O2-stock
++#endif
++#define PF_STR2(x) #x
++#define PF_STR(x) PF_STR2(x)
++
++enum { PF_RUN, PF_PROCESS, PF_CEL, PF_DSP, PF_TIMER, PF_VDL,
++       PF_DSPUP, PF_VIDEO, PF_INPUT, PF_N };
++
++extern uint32_t pf_acc[PF_N];
++extern uint32_t pf_armcalls;
++
++#define PF_T0(v)      uint32_t v = pf_now()
++#define PF_ADD(id, v) (pf_acc[id] += pf_now() - (v))
++
++#endif
+diff -urN op_a/libretro.c op_b/libretro.c
+--- op_a/libretro.c	2026-12-27 19:39:41.187116913 +0000
++++ op_b/libretro.c	2026-12-27 19:39:41.224649386 +0000
+@@ -29,6 +29,68 @@
+ #include "libopera/opera_vdlp.h"
+ #include "libopera/prng16.h"
+ #include "libopera/prng32.h"
++#include "libopera/pf_prof.h"
++
++uint32_t pf_acc[PF_N];
++uint32_t pf_armcalls;
++static uint32_t pf_frames, pf_cnt0, pf_ms0;
++
++static uint32_t pf_us(uint32_t id, uint32_t frames, uint32_t cnt_per_us)
++{
++  if(!frames || !cnt_per_us)
++    return 0;
++  return (pf_acc[id] / frames) / cnt_per_us;
++}
++
++static void pf_report(unsigned w, unsigned h)
++{
++  uint32_t ms_now = os_get_tick_count();
++  uint32_t dms, dcnt, cpm, cpu, fr, fps10, i;
++  uint32_t process, parts, arm_only, arm_ns;
++
++  if(!pf_ms0)
++    {
++      pf_ms0  = ms_now;
++      pf_cnt0 = pf_now();
++      PF_LOG("[3do] profiling build 1, flags=%s, built %s %s\n",
++             PF_STR(PF_TAG), __DATE__, __TIME__);
++      return;
++    }
++  if((uint32_t)(ms_now - pf_ms0) < 4000)
++    return;
++
++  dms   = ms_now - pf_ms0;
++  dcnt  = pf_now() - pf_cnt0;
++  cpm   = dcnt / dms;
++  cpu   = cpm / 1000;
++  fr    = pf_frames;
++  fps10 = fr * 10000 / dms;
++
++  process  = pf_us(PF_PROCESS, fr, cpu);
++  parts    = pf_us(PF_CEL, fr, cpu) + pf_us(PF_DSP, fr, cpu) +
++             pf_us(PF_TIMER, fr, cpu) + pf_us(PF_VDL, fr, cpu);
++  arm_only = process > parts ? process - parts : 0;
++  arm_ns   = (fr && pf_armcalls) ? (uint32_t)(((arm_only * 1000u) / (pf_armcalls / fr))) : 0;
++
++  PF_LOG("[3do] %us: fps=%u.%u frames=%u frame=%uus count/ms=%u size=%ux%u\n",
++         (unsigned)(dms / 1000), (unsigned)(fps10 / 10), (unsigned)(fps10 % 10),
++         (unsigned)fr, (unsigned)pf_us(PF_RUN, fr, cpu), (unsigned)cpm, w, h);
++  PF_LOG("[3do]   process=%uus: arm_only=%u cel=%u dsp=%u timer=%u vdl=%u | dsp_upload=%u video_cb=%u input=%u\n",
++         (unsigned)process, (unsigned)arm_only,
++         (unsigned)pf_us(PF_CEL, fr, cpu), (unsigned)pf_us(PF_DSP, fr, cpu),
++         (unsigned)pf_us(PF_TIMER, fr, cpu), (unsigned)pf_us(PF_VDL, fr, cpu),
++         (unsigned)pf_us(PF_DSPUP, fr, cpu), (unsigned)pf_us(PF_VIDEO, fr, cpu),
++         (unsigned)pf_us(PF_INPUT, fr, cpu));
++  PF_LOG("[3do]   arm_instr/frame=%u arm_cost=%uns/instr\n",
++         (unsigned)(fr ? pf_armcalls / fr : 0), (unsigned)arm_ns);
++
++  for(i = 0; i < PF_N; i++)
++    pf_acc[i] = 0;
++  pf_armcalls = 0;
++  pf_frames   = 0;
++  pf_ms0      = ms_now;
++  pf_cnt0     = pf_now();
++}
+ 
+ #include <stddef.h>
+ #include <stdint.h>
+@@ -553,18 +615,39 @@
+ void
+ retro_run(void)
+ {
+-  process_opts_if_updated();
+-
+-  lr_input_update(g_OPTS.active_devices);
++  PF_T0(pf_run_t0);
+ 
+-  opera_3do_process_frame();
++  {
++    PF_T0(t);
++    process_opts_if_updated();
++    lr_input_update(g_OPTS.active_devices);
++    PF_ADD(PF_INPUT,t);
++  }
++
++  {
++    PF_T0(t);
++    opera_3do_process_frame();
++    PF_ADD(PF_PROCESS,t);
++  }
+ 
+   draw_crosshairs_if_enabled();
+ 
+-  opera_lr_dsp_upload();
+-
+-  retro_video_refresh_cb(g_OPTS.video_buffer,
+-                         g_OPTS.video_width,
+-                         g_OPTS.video_height,
+-                         g_OPTS.video_width << g_OPTS.video_pitch_shift);
++  {
++    PF_T0(t);
++    opera_lr_dsp_upload();
++    PF_ADD(PF_DSPUP,t);
++  }
++
++  {
++    PF_T0(t);
++    retro_video_refresh_cb(g_OPTS.video_buffer,
++                           g_OPTS.video_width,
++                           g_OPTS.video_height,
++                           g_OPTS.video_width << g_OPTS.video_pitch_shift);
++    PF_ADD(PF_VIDEO,t);
++  }
++
++  PF_ADD(PF_RUN,pf_run_t0);
++  pf_frames++;
++  pf_report(g_OPTS.video_width, g_OPTS.video_height);
+ }
