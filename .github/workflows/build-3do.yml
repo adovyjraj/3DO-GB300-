@@ -1,0 +1,63 @@
+name: Build 3DO core (GB300)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    container:
+      image: prosty/gb300-multicore-builder:v1.1-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: O2-stock
+            opt: "-O2 -DPF_TAG=O2-stock"
+          - name: O3
+            opt: "-O3 -DPF_TAG=O3"
+    steps:
+      - name: Checkout this repo
+        uses: actions/checkout@v4
+
+      - name: Get sources
+        run: |
+          set -e
+          git clone --depth 1 https://github.com/tzubertowski/gb300_multicore.git fw
+          git clone --depth 1 https://github.com/madcock/libretro-common.git fw/libs/libretro-common
+          mkdir -p fw/cores
+          git clone https://github.com/madcock/libretro-opera.git fw/cores/libretro-opera
+          cd fw/cores/libretro-opera
+          git checkout 35c1697bbfa8c6ed1799f9604c6e6ab413550e3f
+          test -f libretro-common/include/retro_inline.h
+
+      - name: Apply profiling patch
+        run: |
+          set -e
+          cd fw/cores/libretro-opera
+          patch -p1 < "$GITHUB_WORKSPACE/patches/opera-profile.diff"
+
+      - name: Build core
+        run: |
+          set -e
+          cd fw
+          make core_87000000 CONSOLE=3do CORE=cores/libretro-opera OPT="${{ matrix.opt }}"
+
+      - name: Collect result
+        run: |
+          set -e
+          mkdir -p out
+          cp fw/core_87000000 out/core_87000000
+          TC=/opt/mips32-mti-elf/2019.09-03-2/bin
+          bash "$GITHUB_WORKSPACE/patches/sfreport.sh" $TC/mips-mti-elf-objdump $TC/mips-mti-elf-c++filt fw/cores/libretro-opera > out/softfloat-report.txt || true
+          echo "--- functions using software floating point (top 25):"
+          head -25 out/softfloat-report.txt || true
+          ls -l out
+          sha256sum out/core_87000000 | tee out/SHA256SUMS.txt
+
+      - name: Upload core
+        uses: actions/upload-artifact@v4
+        with:
+          name: 3do-core-${{ matrix.name }}
+          path: out/
