@@ -1,6 +1,6 @@
-diff -urN op_a/libopera/opera_3do.c op_b/libopera/opera_3do.c
+diff -urN op_a/libopera/opera_3do.c op_c/libopera/opera_3do.c
 --- op_a/libopera/opera_3do.c	2026-12-27 19:39:41.188204699 +0000
-+++ op_b/libopera/opera_3do.c	2026-12-27 19:39:41.224542743 +0000
++++ op_c/libopera/opera_3do.c	2026-12-28 21:08:28.172840230 +0000
 @@ -44,6 +44,7 @@
  #include "opera_xbus.h"
  #include "opera_xbus_cdrom_plugin.h"
@@ -57,10 +57,10 @@ diff -urN op_a/libopera/opera_3do.c op_b/libopera/opera_3do.c
        if(cnt >= 32)
          {
            opera_3do_internal_frame(cnt,&line,field);
-diff -urN op_a/libopera/pf_prof.h op_b/libopera/pf_prof.h
+diff -urN op_a/libopera/pf_prof.h op_c/libopera/pf_prof.h
 --- op_a/libopera/pf_prof.h	1970-01-01 00:00:00.000000000 +0000
-+++ op_b/libopera/pf_prof.h	2026-12-27 19:39:41.191329320 +0000
-@@ -0,0 +1,41 @@
++++ op_c/libopera/pf_prof.h	2026-12-28 21:08:28.354848686 +0000
+@@ -0,0 +1,48 @@
 +#ifndef PF_PROF_H_INCLUDED
 +#define PF_PROF_H_INCLUDED
 +
@@ -98,13 +98,20 @@ diff -urN op_a/libopera/pf_prof.h op_b/libopera/pf_prof.h
 +extern uint32_t pf_acc[PF_N];
 +extern uint32_t pf_armcalls;
 +
++/* step-by-step tracing of startup (so a hang/crash shows its last step in log.txt) */
++#ifdef SF2000
++#define TRACE(s) xlog("[3do] trace: %s\n", s)
++#else
++#define TRACE(s) ((void)0)
++#endif
++
 +#define PF_T0(v)      uint32_t v = pf_now()
 +#define PF_ADD(id, v) (pf_acc[id] += pf_now() - (v))
 +
 +#endif
-diff -urN op_a/libretro.c op_b/libretro.c
+diff -urN op_a/libretro.c op_c/libretro.c
 --- op_a/libretro.c	2026-12-27 19:39:41.187116913 +0000
-+++ op_b/libretro.c	2026-12-27 19:39:41.224649386 +0000
++++ op_c/libretro.c	2026-12-28 21:08:28.355057625 +0000
 @@ -29,6 +29,68 @@
  #include "libopera/opera_vdlp.h"
  #include "libopera/prng16.h"
@@ -132,7 +139,7 @@ diff -urN op_a/libretro.c op_b/libretro.c
 +    {
 +      pf_ms0  = ms_now;
 +      pf_cnt0 = pf_now();
-+      PF_LOG("[3do] profiling build 1, flags=%s, built %s %s\n",
++      PF_LOG("[3do] profiling build 2 (trace), flags=%s, built %s %s\n",
 +             PF_STR(PF_TAG), __DATE__, __TIME__);
 +      return;
 +    }
@@ -174,7 +181,118 @@ diff -urN op_a/libretro.c op_b/libretro.c
  
  #include <stddef.h>
  #include <stdint.h>
-@@ -553,18 +615,39 @@
+@@ -97,42 +159,54 @@
+ void
+ retro_set_environment(retro_environment_t cb_)
+ {
++  TRACE("set_environment: begin");
+   opera_lr_callbacks_set_environment(cb_);
++  TRACE("set_environment: callback stored");
+ 
+   retro_vfs_initialize();
++  TRACE("set_environment: vfs done");
+   retro_environment_set_controller_info();
++  TRACE("set_environment: controller info done");
+   libretro_init_core_options();
++  TRACE("set_environment: init_core_options done");
+   libretro_set_core_options();
++  TRACE("set_environment: set_core_options done");
+   retro_environment_set_support_no_game();
++  TRACE("set_environment: end");
+ }
+ 
+ void
+ retro_set_video_refresh(retro_video_refresh_t cb_)
+ {
++  TRACE("set_video_refresh");
+   opera_lr_callbacks_set_video_refresh(cb_);
+ }
+ 
+ void
+ retro_set_audio_sample(retro_audio_sample_t cb_)
+ {
++  TRACE("set_audio_sample");
+   opera_lr_callbacks_set_audio_sample(cb_);
+ }
+ 
+ void
+ retro_set_audio_sample_batch(retro_audio_sample_batch_t cb_)
+ {
++  TRACE("set_audio_sample_batch");
+   opera_lr_callbacks_set_audio_sample_batch(cb_);
+ }
+ 
+ void
+ retro_set_input_poll(retro_input_poll_t cb_)
+ {
++  TRACE("set_input_poll");
+   opera_lr_callbacks_set_input_poll(cb_);
+ }
+ 
+ void
+ retro_set_input_state(retro_input_state_t cb_)
+ {
++  TRACE("set_input_state");
+   opera_lr_callbacks_set_input_state(cb_);
+ }
+ 
+@@ -347,14 +421,22 @@
+ {
+   int rv;
+ 
++  TRACE("load_game: begin");
+   game_info_path_save(info_);
++  TRACE("load_game: path saved");
+ 
+   rv = open_cdimage_if_needed(info_);
+   if(rv == -1)
+-    return false;
++    {
++      TRACE("load_game: FAILED open_cdimage (could not open the image)");
++      return false;
++    }
++  TRACE("load_game: cdimage opened");
+ 
+   opera_lr_opts_process();
++  TRACE("load_game: options processed");
+   opera_3do_init(libopera_callback);
++  TRACE("load_game: opera_3do_init done");
+   cdimage_set_sector(0);
+ 
+ #if !defined(SF2000)
+@@ -366,6 +448,7 @@
+   opera_lr_nvram_load(game_info_path_get(),
+                       g_OPTS.nvram_shared,
+                       g_OPTS.nvram_version);
++  TRACE("load_game: end (success)");
+ 
+   return true;
+ }
+@@ -468,6 +551,7 @@
+   unsigned level;
+   uint64_t serialization_quirks;
+ 
++  TRACE("retro_init: begin");
+   level = 5;
+   serialization_quirks = (RETRO_SERIALIZATION_QUIRK_ENDIAN_DEPENDENT |
+                           RETRO_SERIALIZATION_QUIRK_PLATFORM_DEPENDENT);
+@@ -477,6 +561,7 @@
+       opera_lr_callbacks_set_log_printf(log.log);
+       opera_log_set_func(log.log);
+     }
++  TRACE("retro_init: log interface done");
+ 
+   retro_environment_cb(RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL,&level);
+   retro_environment_cb(RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS,&serialization_quirks);
+@@ -488,6 +573,7 @@
+   srand(time(NULL));
+   prng16_seed(time(NULL));
+   prng32_seed(time(NULL));
++  TRACE("retro_init: end");
+ }
+ 
+ void
+@@ -553,18 +639,39 @@
  void
  retro_run(void)
  {
@@ -224,3 +342,40 @@ diff -urN op_a/libretro.c op_b/libretro.c
 +  pf_frames++;
 +  pf_report(g_OPTS.video_width, g_OPTS.video_height);
  }
+diff -urN op_a/libretro_core_options.c op_c/libretro_core_options.c
+--- op_a/libretro_core_options.c	2026-12-28 21:08:28.174017509 +0000
++++ op_c/libretro_core_options.c	2026-12-28 21:08:28.355150905 +0000
+@@ -1,4 +1,5 @@
+ #include "libopera/opera_bios.h"
++#include "libopera/pf_prof.h"
+ 
+ #include "opera_lr_callbacks.h"
+ 
+@@ -385,15 +386,25 @@
+   if(!retro_environment_cb)
+     return false;
+ 
++  TRACE("bios scan: asking system directory");
+   ret = retro_environment_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &system_path);
+ 
+   if((ret == 0) || !system_path)
+-    return false;
++    {
++      TRACE("bios scan: no system directory");
++      return false;
++    }
+ 
+   fullpath[0] = '\0';
+   fill_pathname_join(fullpath, system_path, filename, sizeof(fullpath));
+ 
+-  return path_is_valid(fullpath);
++  {
++    bool ok = path_is_valid(fullpath);
++#ifdef SF2000
++    xlog("[3do] bios scan: %s -> %s\n", fullpath, ok ? "FOUND" : "missing");
++#endif
++    return ok;
++  }
+ }
+ 
+ static
