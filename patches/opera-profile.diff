@@ -111,7 +111,7 @@ diff -urN op_a/libopera/pf_prof.h op_c/libopera/pf_prof.h
 +#endif
 diff -urN op_a/libretro.c op_c/libretro.c
 --- op_a/libretro.c	2026-12-27 19:39:41.187116913 +0000
-+++ op_c/libretro.c	2026-12-28 21:08:28.355057625 +0000
++++ op_c/libretro.c	2026-12-29 06:15:44.917062527 +0000
 @@ -29,6 +29,68 @@
  #include "libopera/opera_vdlp.h"
  #include "libopera/prng16.h"
@@ -139,7 +139,7 @@ diff -urN op_a/libretro.c op_c/libretro.c
 +    {
 +      pf_ms0  = ms_now;
 +      pf_cnt0 = pf_now();
-+      PF_LOG("[3do] profiling build 2 (trace), flags=%s, built %s %s\n",
++      PF_LOG("[3do] profiling build 3 (trace, env guard), flags=%s, built %s %s\n",
 +             PF_STR(PF_TAG), __DATE__, __TIME__);
 +      return;
 +    }
@@ -181,11 +181,39 @@ diff -urN op_a/libretro.c op_c/libretro.c
  
  #include <stddef.h>
  #include <stdint.h>
-@@ -97,42 +159,54 @@
+@@ -94,45 +156,82 @@
+     filestream_vfs_init(&vfs_info);
+ }
+ 
++#ifdef SF2000
++/* The stock GB300 firmware callback never returns for "experimental"
++ * environment commands (GET_VFS_INTERFACE etc.): the core hangs right after
++ * "set_environment: callback stored".  Refuse them here, before they reach
++ * the firmware.  SET_MEMORY_MAPS is handled by the framework itself. */
++static retro_environment_t sf2000_real_env;
++
++static bool
++sf2000_env_guard(unsigned cmd, void *data)
++{
++  if((cmd & RETRO_ENVIRONMENT_EXPERIMENTAL) &&
++     (cmd != RETRO_ENVIRONMENT_SET_MEMORY_MAPS))
++    {
++      xlog("[3do] env cmd %u (0x%x) refused (experimental)\n", cmd, cmd);
++      return false;
++    }
++
++  return sf2000_real_env(cmd, data);
++}
++#endif
++
  void
  retro_set_environment(retro_environment_t cb_)
  {
 +  TRACE("set_environment: begin");
++#ifdef SF2000
++  sf2000_real_env = cb_;
++  cb_ = sf2000_env_guard;
++#endif
    opera_lr_callbacks_set_environment(cb_);
 +  TRACE("set_environment: callback stored");
  
@@ -236,7 +264,7 @@ diff -urN op_a/libretro.c op_c/libretro.c
    opera_lr_callbacks_set_input_state(cb_);
  }
  
-@@ -347,14 +421,22 @@
+@@ -347,14 +446,22 @@
  {
    int rv;
  
@@ -260,7 +288,7 @@ diff -urN op_a/libretro.c op_c/libretro.c
    cdimage_set_sector(0);
  
  #if !defined(SF2000)
-@@ -366,6 +448,7 @@
+@@ -366,6 +473,7 @@
    opera_lr_nvram_load(game_info_path_get(),
                        g_OPTS.nvram_shared,
                        g_OPTS.nvram_version);
@@ -268,7 +296,7 @@ diff -urN op_a/libretro.c op_c/libretro.c
  
    return true;
  }
-@@ -468,6 +551,7 @@
+@@ -468,6 +576,7 @@
    unsigned level;
    uint64_t serialization_quirks;
  
@@ -276,7 +304,7 @@ diff -urN op_a/libretro.c op_c/libretro.c
    level = 5;
    serialization_quirks = (RETRO_SERIALIZATION_QUIRK_ENDIAN_DEPENDENT |
                            RETRO_SERIALIZATION_QUIRK_PLATFORM_DEPENDENT);
-@@ -477,6 +561,7 @@
+@@ -477,6 +586,7 @@
        opera_lr_callbacks_set_log_printf(log.log);
        opera_log_set_func(log.log);
      }
@@ -284,7 +312,7 @@ diff -urN op_a/libretro.c op_c/libretro.c
  
    retro_environment_cb(RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL,&level);
    retro_environment_cb(RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS,&serialization_quirks);
-@@ -488,6 +573,7 @@
+@@ -488,6 +598,7 @@
    srand(time(NULL));
    prng16_seed(time(NULL));
    prng32_seed(time(NULL));
@@ -292,15 +320,15 @@ diff -urN op_a/libretro.c op_c/libretro.c
  }
  
  void
-@@ -553,18 +639,39 @@
+@@ -553,18 +664,39 @@
  void
  retro_run(void)
  {
 -  process_opts_if_updated();
--
--  lr_input_update(g_OPTS.active_devices);
 +  PF_T0(pf_run_t0);
  
+-  lr_input_update(g_OPTS.active_devices);
+-
 -  opera_3do_process_frame();
 +  {
 +    PF_T0(t);
